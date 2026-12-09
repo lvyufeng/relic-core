@@ -15,6 +15,13 @@ Shape contract, asserted rather than adapted: this reader is built for the
 Qwen4-35B-A3B TP2 prefill shapes measured in the paired study — 8 query heads of
 256, one KV head of 256, `token_topk` 2051, and row counts in {64, 1984, 2048}.
 Anything else raises instead of silently taking a different path.
+
+**The caller owns the fallback.** An assertion here means the caller dispatched a shape
+this reader was never measured on, and it must check the row count *before* choosing this
+reader and keep the pinned sparse reader otherwise. A prompt one token short of 4096 gives
+a last span of 1983 or 1981 rather than 1984; an earlier caller let that reach this
+assertion and both TP ranks exited, which turned an ordinary long prompt into an HTTP 503.
+A shape assertion is a programming error in the caller, never a user-facing failure.
 """
 
 from __future__ import annotations

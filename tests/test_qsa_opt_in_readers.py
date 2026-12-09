@@ -42,6 +42,19 @@ def test_dense_reader_asserts_its_shape_contract():
         assert token in text, token
 
 
+def test_dense_reader_says_the_caller_owns_the_fallback():
+    """A shape assertion is a caller bug; it must never be the user-facing failure.
+
+    An earlier caller dispatched a 1981-row span here and both TP ranks exited, so an
+    ordinary long prompt returned HTTP 503. The reader keeps its assertion; the contract
+    is that the caller checks the row count first and keeps the pinned reader otherwise.
+    """
+    assert "The caller owns the fallback." in DENSE
+    assert "must check the row count *before* choosing this" in DENSE
+    assert "never a user-facing failure" in DENSE
+    assert "HTTP 503" in DENSE
+
+
 def test_dense_reader_only_writes_probability_through_the_selected_set():
     """Everything outside the indexer's selection must stay at zero probability."""
     tree = ast.parse(DENSE)
