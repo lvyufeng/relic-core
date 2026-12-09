@@ -206,11 +206,18 @@ def qsa_indexer_prefill(
                     # Exact score arithmetic of the existing Triton MQA kernel.
                     # Stable descending sort breaks ties by ascending logical group;
                     # unlike native atomic insertion, both membership and order are fixed.
-                    group = torch.arange(logits_width, device=q.device, dtype=torch.int32)
-                    masked = logits.masked_fill(group[None, :] >= visible[:, None], -float('inf'))
-                    ranked = torch.argsort(masked, descending=True, stable=True, dim=1)[:, :block_topk]
                     identity = torch.arange(block_topk, device=q.device, dtype=torch.int32)
-                    chosen.copy_(torch.where(visible[:, None] <= block_topk, identity[None, :], ranked))
+                    if logits_width <= block_topk:
+                        # Every row is visible and the block budget covers the whole row, so
+                        # there is nothing to rank: the selection is the identity. Sorting a
+                        # narrower row and slicing to block_topk yields fewer columns than
+                        # `identity`, and torch.where cannot broadcast that pair.
+                        chosen.copy_(identity[None, :].expand_as(chosen))
+                    else:
+                        group = torch.arange(logits_width, device=q.device, dtype=torch.int32)
+                        masked = logits.masked_fill(group[None, :] >= visible[:, None], -float('inf'))
+                        ranked = torch.argsort(masked, descending=True, stable=True, dim=1)[:, :block_topk]
+                        chosen.copy_(torch.where(visible[:, None] <= block_topk, identity[None, :], ranked))
                 elif use_local_native:
                     native_topk(logits, visible, chosen, logits_width)
                 elif use_native:

@@ -22,10 +22,12 @@ SOURCE = Path(indexer.__file__).read_text()
 def _stable_select(logits, visible, block_topk):
     """The branch's arithmetic, transcribed so a CPU test can exercise it."""
     logits_width = logits.shape[1]
+    identity = torch.arange(block_topk, device=logits.device, dtype=torch.int32)
+    if logits_width <= block_topk:
+        return identity[None, :].expand(logits.shape[0], block_topk)
     group = torch.arange(logits_width, device=logits.device, dtype=torch.int32)
     masked = logits.masked_fill(group[None, :] >= visible[:, None], -float("inf"))
     ranked = torch.argsort(masked, descending=True, stable=True, dim=1)[:, :block_topk]
-    identity = torch.arange(block_topk, device=logits.device, dtype=torch.int32)
     return torch.where(visible[:, None] <= block_topk, identity[None, :], ranked)
 
 
@@ -34,6 +36,34 @@ def test_the_branch_is_present_and_guarded():
     assert "torch.argsort(masked, descending=True, stable=True, dim=1)" in SOURCE
     # The branch is additive: the native path must still exist as the elif arm.
     assert "elif use_local_native:" in SOURCE
+
+
+def test_a_row_narrower_than_the_block_budget_takes_the_identity():
+    """A 1024-token prompt has 256 visible groups and a 512-wide block budget.
+
+    Sorting a 256-column row and slicing to 512 yields 256 columns, and `torch.where`
+    cannot broadcast that against the 512-column identity. Both ranks exited with
+    "The size of tensor a (512) must match the size of tensor b (256)", so a short
+    prompt killed the server. The whole row is visible there, so the selection is the
+    identity and nothing needs ranking.
+    """
+    assert "if logits_width <= block_topk:" in SOURCE
+    assert "chosen.copy_(identity[None, :].expand_as(chosen))" in SOURCE
+    # The shape mismatch is real without the guard.
+    logits = torch.randn(4, 256)
+    visible = torch.full((4,), 256, dtype=torch.int32)
+    identity = torch.arange(512, dtype=torch.int32)
+    ranked = torch.argsort(logits, descending=True, stable=True, dim=1)[:, :512]
+    assert ranked.shape[1] == 256
+    with pytest.raises(RuntimeError):
+        torch.where(visible[:, None] <= 512, identity[None, :], ranked)
+    # With the guard the selection is the identity, and it fits the caller's buffer.
+    selected = _stable_select(logits, visible, 512)
+    assert selected.shape == (4, 512)
+    assert torch.equal(selected[0], identity)
+    # The wide case is untouched: 4096 tokens give a 1024-column row.
+    wide = torch.randn(4, 1024)
+    assert _stable_select(wide, torch.full((4,), 1024, dtype=torch.int32), 512).shape == (4, 512)
 
 
 def test_the_branch_never_runs_without_reference_dispatch():
